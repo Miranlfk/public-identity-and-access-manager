@@ -668,8 +668,13 @@ if [ -n "$KEEP_PATH" ] && ! git diff --quiet "$TARGET" "$COMMIT" -- "$KEEP_PATH"
   fail "Internal error: the proposal changes $KEEP_PATH/, which the sync must keep as it is on $TARGET_BRANCH."
 fi
 # The merge saw relicensed trees; the proposal must carry no upstream header.
-if [ -n "$RELICENSE" ] && git diff "$TARGET" "$COMMIT" | grep -q '^+.*The ThunderID Authors'; then
-  fail "Internal error: the proposal adds a ThunderID header line; the relicense step missed a file."
+# Both lines of it are checked, so a header the rewrite does not recognise
+# (a new format upstream, a header past the lines the rewrite reads) fails
+# the run instead of slipping in.
+if [ -n "$RELICENSE" ]; then
+  LEAKED=$(git diff "$TARGET" "$COMMIT" | grep -E '^\+.*(The ThunderID Authors|SPDX-License-Identifier: Apache-2\.0)' | head -5 || true)
+  [ -z "$LEAKED" ] || fail "The proposal adds an upstream header line the relicense step did not rewrite; fix $RELICENSE first:
+$LEAKED"
 fi
 output history "$MERGE_HISTORY"
 output workflow_commits "$WORKFLOW_COMMITS"
