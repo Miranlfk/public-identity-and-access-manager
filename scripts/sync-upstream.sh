@@ -515,7 +515,9 @@ relicense_side() {   # relicense_side <commit> -> prints the rewritten tree's co
 if [ -n "$RELICENSE" ]; then
   [ -f "$RELICENSE" ] || fail "RELICENSE names $RELICENSE, which does not exist. Set RELICENSE= to sync without the header rewrite."
   command -v python3 >/dev/null 2>&1 || fail "python3 is needed for the relicense step ($RELICENSE)."
-  git diff --name-only "$BASE" "$SOURCE" > "$TMP/changed"
+  # Without rename detection, so a file upstream renamed is rewritten under
+  # both names: the old one on the base side, the new one on the source side.
+  git diff --no-renames --name-only "$BASE" "$SOURCE" > "$TMP/changed"
   log "Relicensing both sides of the $(wc -l < "$TMP/changed" | tr -d ' ') path(s) upstream changed"
   : > "$TMP/relicensed"
   MERGE_BASE=$(relicense_side "$BASE" base)
