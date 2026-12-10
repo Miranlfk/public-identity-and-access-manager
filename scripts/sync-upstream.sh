@@ -58,8 +58,11 @@
 # the relicense step, on both sides of the upstream change, for the same
 # reason: a page upstream edits merges without conflicting on the name, and a
 # page upstream adds arrives renamed. After the merge, a file the proposal
-# changes that rebrand.py would still rewrite (a rule it lacks, a conflict
-# resolved the wrong way) is called out in the pull request.
+# changes that rebrand.py would still rewrite (a rule it lacks) is called out
+# in the pull request. A person's commit on SYNC_BRANCH, which the sync leaves
+# alone, is checked the same way on each run while it is held: a conflict
+# resolved with upstream's side brings the name back, and the run says so in
+# a comment on the pull request, once per head commit.
 #
 # RULES. What the docs rebrand replaced or removed, rather than renamed, is
 # never taken from upstream: RULES lists those paths, each kept exactly as on
@@ -273,6 +276,21 @@ under() {
     BEGIN { n = split(ENVIRON["UNDER_LIST"], k, "\n") }
     { hit = 0; for (i = 1; i <= n; i++) if (k[i] != "" && ($0 == k[i] || index($0, k[i] "/") == 1)) { hit = 1; break } }
     (hit && inv == "false") || (!hit && inv == "true")'
+}
+
+# The docs files COMMIT changes against TARGET that rebrand.py would still
+# rewrite, one per line: an upstream product name the rebrand did not reach.
+# Nothing when REBRAND is empty.
+brand_left() {
+  [ -n "$REBRAND" ] || return 0
+  local commit=$1 dir="$TMP/brand-$1" path
+  mkdir -p "$dir"
+  git diff --name-only --diff-filter=AM "$TARGET" "$commit" -- docs > "$dir.list"
+  while IFS= read -r path; do
+    mkdir -p "$dir/$(dirname "$path")"
+    git cat-file blob "$commit:$path" > "$dir/$path"
+  done < "$dir.list"
+  (cd "$dir" && python3 -I "$OLDPWD/$REBRAND" --check --files-from "$dir.list" 2>/dev/null) || true
 }
 
 TRK="refs/sync-upstream"
@@ -509,6 +527,36 @@ if [ -n "$HEAD_SHA" ] && [ "$(git rev-parse -q --verify "$HEAD_SHA^" 2>/dev/null
   exit 0
 fi
 
+# A person's commit on SYNC_BRANCH (a conflict resolved by hand, most often)
+# is not regenerated, so the rebrand never ran over it. Check it the same way
+# as a proposal, and say on the pull request, once per head, which docs files
+# carry the upstream product name, so it is fixed before the merge.
+check_held_brand() {
+  local left pr
+  left=$(brand_left "$HEAD_SHA")
+  [ -n "$left" ] || { log "No upstream product name in the docs $SYNC_BRANCH changes."; return 0; }
+  echo "::warning::$(echo "$left" | wc -l | tr -d ' ') docs file(s) on $SYNC_BRANCH still carry the upstream product name: $(echo "$left" | paste -sd' ' -)"
+  summary "🏷️ $(echo "$left" | wc -l | tr -d ' ') docs file(s) on \`$SYNC_BRANCH\` still carry the upstream product name; run \`scripts/rebrand.py\` on them before merging."
+  $DRY_RUN && return 0
+  pr=$(open_pr)
+  case "$pr" in ""|unknown) return 0 ;; esac
+  gh api "repos/$GH_REPO/issues/$pr/comments" --paginate --jq '.[].body' 2>/dev/null \
+    | grep -q "<!-- upstream-sync-brand: $HEAD_SHA -->" && return 0
+  {
+    echo "### 🏷️ Product name left in the docs"
+    echo
+    echo "\`$(short "$HEAD_SHA")\`, the head of \`$SYNC_BRANCH\`, has docs files that still name ThunderID where \`scripts/rebrand.py\` would rename it, most likely from resolving a conflict with upstream's side. Run this on \`$SYNC_BRANCH\` and commit the result before merging, or teach \`scripts/rebrand.py\` the exception if the name is right as it is:"
+    echo
+    echo '```bash'
+    echo "python3 scripts/rebrand.py $(echo "$left" | paste -sd' ' -)"
+    echo '```'
+    echo
+    echo "<!-- upstream-sync-brand: $HEAD_SHA -->"
+  } > "$TMP/brand-comment"
+  gh pr comment "$pr" --body-file "$TMP/brand-comment" >/dev/null \
+    && log "Noted the upstream product name left in $(echo "$left" | wc -l | tr -d ' ') docs file(s) on #$pr" || true
+}
+
 # ---------------------------------------------------------------------------
 # Respect a person's work on SYNC_BRANCH. While its pull request is open, any
 # commit on it that lacks the trailer was pushed by someone resolving or
@@ -525,6 +573,7 @@ if [ -n "$HEAD_SHA" ]; then
     output changed false
     output held true
     summary "✋ \`$SYNC_BRANCH\` carries a manual commit (\`$(short "$HUMAN")\`) and its pull request is open, so it was not regenerated. Merge or close the pull request to let the next sync through."
+    check_held_brand
     exit 0
   fi
 fi
@@ -829,16 +878,8 @@ fi
 # product name in the docs. A file rebrand.py would still rewrite is not
 # fatal (the name may predate this batch, or need a rule rebrand.py lacks),
 # but the pull request calls it out.
-BRAND_LEFT=""
-if [ -n "$REBRAND" ]; then
-  git diff --name-only --diff-filter=AM "$TARGET" "$COMMIT" -- docs > "$TMP/brand.list"
-  while IFS= read -r path; do
-    mkdir -p "$TMP/brand/$(dirname "$path")"
-    git cat-file blob "$COMMIT:$path" > "$TMP/brand/$path"
-  done < "$TMP/brand.list"
-  BRAND_LEFT=$(cd "$TMP/brand" 2>/dev/null && python3 -I "$OLDPWD/$REBRAND" --check --files-from "$TMP/brand.list" 2>/dev/null || true)
-  [ -n "$BRAND_LEFT" ] && echo "::warning::$(echo "$BRAND_LEFT" | wc -l | tr -d ' ') docs file(s) in the proposal still carry the upstream product name; the pull request lists them."
-fi
+BRAND_LEFT=$(brand_left "$COMMIT")
+[ -n "$BRAND_LEFT" ] && echo "::warning::$(echo "$BRAND_LEFT" | wc -l | tr -d ' ') docs file(s) in the proposal still carry the upstream product name; the pull request lists them."
 output history "$MERGE_HISTORY"
 output workflow_commits "$WORKFLOW_COMMITS"
 
